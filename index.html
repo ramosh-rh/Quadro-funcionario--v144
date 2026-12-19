@@ -7,6 +7,9 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" />
+  <!-- Firebase Compat SDK (Firestore) -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
     body {
@@ -65,6 +68,9 @@
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
+        <span id="firebaseStatusBadge" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-slate-950/50 border border-white/20 text-amber-300">
+          <i class="fa-solid fa-circle-notch fa-spin"></i> Conectando...
+        </span>
         <div class="flex items-center bg-slate-950/40 border border-white/20 rounded-lg px-2.5 py-1.5">
           <i class="fa-regular fa-calendar text-blue-200 mr-2 text-sm"></i>
           <input type="date" id="dataApontamento" class="bg-transparent text-white text-sm font-medium focus:outline-none cursor-pointer" />
@@ -400,6 +406,7 @@
                 <th class="py-3 px-3">Setor</th>
                 <th class="py-3 px-3">Função</th>
                 <th class="py-3 px-3">Status RH</th>
+                <th class="py-3 px-3">Preenchido por</th>
                 <th class="py-3 px-3">Observação / Cobrança</th>
                 <th class="py-3 px-3 text-center">Ações</th>
               </tr>
@@ -509,6 +516,35 @@
     </div>
   </div>
 
+
+  <!-- MODAL: PREENCHER FUNCIONÁRIO QUE ATENDEU A VAGA -->
+  <div id="modalAtendido" class="fixed inset-0 z-50 hidden bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass rounded-2xl w-full max-w-md p-6 border border-emerald-600/60 shadow-2xl">
+      <div class="flex justify-between items-center mb-3">
+        <h3 class="text-lg font-bold text-white flex items-center gap-2">
+          <i class="fa-solid fa-user-check text-emerald-400"></i> Vaga Atendida
+        </h3>
+        <button onclick="fecharModalAtendido()" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark text-lg"></i></button>
+      </div>
+      <p id="modalAtendidoInfo" class="text-sm font-semibold text-blue-300 mb-4"></p>
+      <input type="hidden" id="modalAtendidoId" />
+      <div class="space-y-3">
+        <div>
+          <label class="block text-xs font-semibold text-slate-300 mb-1">Nome do funcionário que preencheu a vaga *</label>
+          <input type="text" id="modalAtendidoNome" placeholder="NOME COMPLETO DO FUNCIONÁRIO"
+            onkeydown="if(event.key==='Enter') confirmarAtendido()"
+            class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white uppercase focus:outline-none focus:border-emerald-500" />
+        </div>
+      </div>
+      <div class="flex justify-end gap-2 mt-5">
+        <button onclick="fecharModalAtendido()" class="bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold px-4 py-2 rounded-lg">Cancelar</button>
+        <button onclick="confirmarAtendido()" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-4 py-2 rounded-lg">
+          <i class="fa-solid fa-check mr-1"></i> Confirmar Atendimento
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- FOOTER -->
   <footer class="border-t border-slate-800/80 py-3 px-4 text-center text-[11px] text-slate-500 no-print">
     Sistema Inteligente de Apontamento &amp; Quadro Geral — Ressuprimento | CD Drogaria Venancio
@@ -545,6 +581,101 @@
       'FE':   { label: 'FE',   title: 'Férias',    cls: 'bg-cyan-500 text-slate-950 border-cyan-300' },
       'INSS': { label: 'INSS', title: 'INSS',      cls: 'bg-amber-500 text-slate-950 border-amber-300' }
     };
+
+    // --- CONFIGURAÇÃO FIREBASE (FIRESTORE) ---
+    const firebaseConfig = {
+      apiKey: "AIzaSyC0YCFjJQMnxYsXuUOM9gwLTPcnzQjJvxI",
+      authDomain: "apontamento-e-quadro.firebaseapp.com",
+      projectId: "apontamento-e-quadro",
+      storageBucket: "apontamento-e-quadro.firebasestorage.app",
+      messagingSenderId: "349509812636",
+      appId: "1:349509812636:web:30b036ce226617c845c859"
+    };
+
+    let db = null;
+    let firebasePronto = false;
+    let ignorarProximoSnapshot = false;
+
+    function setFirebaseStatus(texto, cor = 'emerald', icon = 'fa-cloud-check') {
+      const el = document.getElementById('firebaseStatusBadge');
+      if (!el) return;
+      const colorMap = {
+        emerald: 'text-emerald-300 border-emerald-400/40 bg-emerald-950/50',
+        amber: 'text-amber-300 border-amber-400/40 bg-amber-950/50',
+        rose: 'text-rose-300 border-rose-400/40 bg-rose-950/50'
+      };
+      el.className = `inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border ${colorMap[cor] || colorMap.amber}`;
+      el.innerHTML = `<i class="fa-solid ${icon}"></i> ${texto}`;
+    }
+
+    function iniciarFirebase() {
+      try {
+        if (!firebase.apps.length) {
+          firebase.initializeApp(firebaseConfig);
+        }
+        db = firebase.firestore();
+        const colRef = db.collection('ressuprimento');
+
+        // Carrega e escuta em tempo real
+        colRef.doc('dados_geral').onSnapshot((doc) => {
+          if (ignorarProximoSnapshot) {
+            ignorarProximoSnapshot = false;
+            return;
+          }
+          if (doc.exists) {
+            const data = doc.data();
+            if (Array.isArray(data.colaboradores)) colaboradores = data.colaboradores;
+            if (Array.isArray(data.setores)) setores = data.setores;
+            if (data.apontamentos && typeof data.apontamentos === 'object') apontamentos = data.apontamentos;
+            if (Array.isArray(data.movimentacoes)) movimentacoes = data.movimentacoes;
+            if (Array.isArray(data.reposicoes)) reposicoes = data.reposicoes;
+
+            // Espelha no cache local
+            localStorage.setItem(STORAGE_KEYS.COLABS, JSON.stringify(colaboradores));
+            localStorage.setItem(STORAGE_KEYS.SETORES, JSON.stringify(setores));
+            localStorage.setItem(STORAGE_KEYS.APONTAMENTOS, JSON.stringify(apontamentos));
+            localStorage.setItem(STORAGE_KEYS.MOVS, JSON.stringify(movimentacoes));
+            localStorage.setItem(STORAGE_KEYS.REPOSICAO, JSON.stringify(reposicoes));
+
+            popularFiltros();
+            renderizarSetoresChips();
+            renderizarTudo();
+            firebasePronto = true;
+            setFirebaseStatus('Firebase Online', 'emerald', 'fa-cloud');
+          } else {
+            // Primeira execução: envia os dados atuais para o Firestore
+            firebasePronto = true;
+            salvarNoFirebase();
+          }
+        }, (err) => {
+          console.error('Erro no Firestore onSnapshot:', err);
+          setFirebaseStatus('Erro Firebase (Local)', 'rose', 'fa-triangle-exclamation');
+        });
+      } catch (err) {
+        console.error('Erro ao iniciar Firebase:', err);
+        setFirebaseStatus('Offline (Local)', 'rose', 'fa-plug-circle-xmark');
+      }
+    }
+
+    function salvarNoFirebase() {
+      if (!db || !firebasePronto) return;
+      ignorarProximoSnapshot = true;
+      setFirebaseStatus('Salvando...', 'amber', 'fa-circle-notch fa-spin');
+      db.collection('ressuprimento').doc('dados_geral').set({
+        colaboradores,
+        setores,
+        apontamentos,
+        movimentacoes,
+        reposicoes,
+        atualizadoEm: new Date().toISOString()
+      }).then(() => {
+        setFirebaseStatus('Firebase Salvo', 'emerald', 'fa-cloud');
+      }).catch((err) => {
+        console.error('Erro ao salvar no Firestore:', err);
+        ignorarProximoSnapshot = false;
+        setFirebaseStatus('Erro ao salvar', 'rose', 'fa-triangle-exclamation');
+      });
+    }
 
     function init() {
       const today = new Date().toISOString().split('T')[0];
@@ -593,6 +724,7 @@
       popularFiltros();
       renderizarSetoresChips();
       renderizarTudo();
+      iniciarFirebase();
     }
 
     function salvarNoLocalStorage() {
@@ -601,6 +733,7 @@
       localStorage.setItem(STORAGE_KEYS.APONTAMENTOS, JSON.stringify(apontamentos));
       localStorage.setItem(STORAGE_KEYS.MOVS, JSON.stringify(movimentacoes));
       localStorage.setItem(STORAGE_KEYS.REPOSICAO, JSON.stringify(reposicoes));
+      salvarNoFirebase();
     }
 
     function getDataAtual() {
@@ -914,7 +1047,7 @@
       const lista = reposicoes.filter(r => !fStatus || r.status === fStatus);
       const tbody = document.getElementById('tabelaReposicao');
       if (lista.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="8" class="py-6 text-center text-slate-400">Nenhuma pendência de reposição encontrada.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="9" class="py-6 text-center text-slate-400">Nenhuma pendência de reposição encontrada.</td></tr>';
         return;
       }
 
@@ -948,6 +1081,11 @@
                 <option value="ATENDIDA" ${r.status === 'ATENDIDA' ? 'selected' : ''}>ATENDIDA</option>
               </select>
             </td>
+            <td class="py-2.5 px-3 text-xs">
+              ${r.status === 'ATENDIDA' && r.preenchidoPor
+                ? `<span class="font-semibold text-emerald-300"><i class="fa-solid fa-user-check mr-1"></i>${r.preenchidoPor}</span>`
+                : `<span class="text-slate-500">-</span>`}
+            </td>
             <td class="py-2.5 px-3 min-w-[180px]">
               <input type="text" value="${(r.obs || '').replace(/"/g, '&quot;')}" onchange="atualizarObsReposicao('${r.id}', this.value)"
                 placeholder="Ex: Cobrado em 18/12..."
@@ -963,12 +1101,46 @@
 
     function atualizarStatusReposicao(id, novoStatus) {
       const r = reposicoes.find(x => x.id === id);
+      if (!r) return;
+      if (novoStatus === 'ATENDIDA') {
+        document.getElementById('modalAtendidoId').value = id;
+        document.getElementById('modalAtendidoInfo').textContent = `Vaga: ${r.nome} (${r.setor} • ${r.funcao})`;
+        document.getElementById('modalAtendidoNome').value = r.preenchidoPor || '';
+        document.getElementById('modalAtendido').classList.remove('hidden');
+        setTimeout(() => document.getElementById('modalAtendidoNome').focus(), 50);
+        return;
+      }
+      r.status = novoStatus;
+      r.preenchidoPor = '';
+      salvarNoLocalStorage();
+      atualizarKPIs();
+      renderizarReposicao();
+      mostrarToast('Status da reposição atualizado!');
+    }
+
+    function fecharModalAtendido() {
+      document.getElementById('modalAtendido').classList.add('hidden');
+      renderizarReposicao();
+    }
+
+    function confirmarAtendido() {
+      const id = document.getElementById('modalAtendidoId').value;
+      const nome = document.getElementById('modalAtendidoNome').value.trim().toUpperCase();
+      if (!nome) {
+        alert('Por favor, informe o nome do funcionário que preencheu a vaga.');
+        document.getElementById('modalAtendidoNome').focus();
+        return;
+      }
+      const r = reposicoes.find(x => x.id === id);
       if (r) {
-        r.status = novoStatus;
+        r.status = 'ATENDIDA';
+        r.preenchidoPor = nome;
+        r.dataAtendimento = getDataAtual();
         salvarNoLocalStorage();
         atualizarKPIs();
+        document.getElementById('modalAtendido').classList.add('hidden');
         renderizarReposicao();
-        mostrarToast('Status da reposição atualizado!');
+        mostrarToast(`Vaga atendida por ${nome}!`);
       }
     }
 
@@ -1020,6 +1192,7 @@
         'SETOR': r.setor,
         'FUNÇÃO': r.funcao,
         'STATUS RH': r.status,
+        'PREENCHIDO POR': r.preenchidoPor || '',
         'OBSERVAÇÃO / COBRANÇA': r.obs
       }));
       const ws = XLSX.utils.json_to_sheet(rows);
@@ -1286,6 +1459,7 @@
         'SETOR': r.setor,
         'FUNÇÃO': r.funcao,
         'STATUS RH': r.status,
+        'PREENCHIDO POR': r.preenchidoPor || '',
         'OBSERVAÇÃO / COBRANÇA': r.obs
       }));
       const wsRep = XLSX.utils.json_to_sheet(repRows);
